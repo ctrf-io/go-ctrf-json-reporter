@@ -53,7 +53,8 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 	applyReportIdentity(report, options)
 	report.Results.Summary.Start = time.Now().UnixNano() / int64(time.Millisecond)
 
-	testStartTimes := make(map[string]int64)
+	testStartTimes := make(map[testKey]int64)
+	resultsByTest := make(map[testKey]*ctrf.TestResult)
 	extraMap := make(map[string]any)
 	buildOutputEvents := make([]TestEvent, 0)
 	buildFailEvents := make([]TestEvent, 0)
@@ -123,7 +124,7 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 			// If this is a "run" event, record the start time of the test. We'll look this up later when
 			// we process the "pass"/"fail"/"skip" event for the test to create the TestResult
 			if event.Action == ActionRun {
-				testStartTimes[testNameKey(event.Package, event.Test)] = eventTime
+				testStartTimes[testKey{event.Package, event.Test}] = eventTime
 			}
 		}
 
@@ -133,9 +134,10 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 			// Look up the start time, and use this event's time as the endTime, to mark the start/stop times
 			// for the test result. Duration we get from the event.Elapsed field, which better takes into
 			// account parallel tests, setup/teardown time, etc...
-			startTime, ok := testStartTimes[testNameKey(event.Package, event.Test)]
+			key := testKey{event.Package, event.Test}
+			startTime, ok := testStartTimes[key]
 			if ok {
-				delete(testStartTimes, testNameKey(event.Package, event.Test))
+				delete(testStartTimes, key)
 			}
 			stopTime := eventTime
 
@@ -164,8 +166,9 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 			// Search through the existing results for a prior run. If this is a duplicate of an existing failure,
 			// then this is likely a retry of a potentially flaky test, so update the existing test result instead
 			// of creating a new one.
-			if existingResult := findTest(newResult.Suite, newResult.Name, report.Results.Tests); existingResult == nil {
+			if existingResult := resultsByTest[key]; existingResult == nil {
 				addResult(report, newResult)
+				resultsByTest[key] = newResult
 			} else {
 				updateResult(report, existingResult, newResult)
 			}
@@ -243,9 +246,10 @@ func updateResult(report *ctrf.Report, oldResult, newResult *ctrf.TestResult) {
 	*oldResult = *newResult
 }
 
-// testNameKey generates a unique key for a map lookup based on the test name and suite.
-func testNameKey(suite, name string) string {
-	return fmt.Sprintf("%s.%s", suite, name)
+// testKey identifies a test by its package and full name.
+type testKey struct {
+	pkg  string
+	name string
 }
 
 func actionToTestResult(action string) ctrf.TestStatus {
@@ -259,28 +263,6 @@ func actionToTestResult(action string) ctrf.TestStatus {
 	default:
 		return ctrf.TestOther
 	}
-}
-
-func sliceIsEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// findTest searches through the already-parsed test results to find a matching test.
-func findTest(suite []string, name string, tests []*ctrf.TestResult) *ctrf.TestResult {
-	for _, test := range tests {
-		if sliceIsEqual(suite, test.Suite) && test.Name == name {
-			return test
-		}
-	}
-	return nil
 }
 
 func generateTestMap() map[string][]string {
