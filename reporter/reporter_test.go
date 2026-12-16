@@ -197,10 +197,10 @@ func TestDetectFlakyTests(t *testing.T) {
 		},
 		Tests: []*ctrf.TestResult{
 			{
-				Name:     "Test_Flaky_Pass",
-				Status:   ctrf.TestPassed,
-				Suite:    []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
-				Filepath: "reporter_test.go", // Filepath enrichment is based on grepping the current path, so this file is the one that gets found
+				Name:   "Test_Flaky_Pass",
+				Status: ctrf.TestPassed,
+				Suite:  []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
+				// No filePath: the package lies outside the current directory, which is the default source root.
 				Start:    1775245677812,
 				Stop:     1775245677863,
 				Duration: 50,
@@ -209,7 +209,6 @@ func TestDetectFlakyTests(t *testing.T) {
 				Name:     "Test_Flaky_Fail",
 				Status:   ctrf.TestFailed,
 				Suite:    []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
-				Filepath: "reporter_test.go",
 				Retries:  2,
 				Start:    1775245679196, // The start time of the final attempt
 				Stop:     1775245679247, // The stop time of the last event for the last retry
@@ -227,18 +226,16 @@ func TestDetectFlakyTests(t *testing.T) {
 				},
 			},
 			{
-				Name:     "Test_Flaky_Skipped",
-				Status:   ctrf.TestSkipped,
-				Suite:    []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
-				Filepath: "reporter_test.go",
-				Start:    1775245677914,
-				Stop:     1775245677914,
+				Name:   "Test_Flaky_Skipped",
+				Status: ctrf.TestSkipped,
+				Suite:  []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
+				Start:  1775245677914,
+				Stop:   1775245677914,
 			},
 			{
 				Name:     "Test_Flaky_Flaky",
 				Status:   ctrf.TestPassed,
 				Suite:    []string{"github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"},
-				Filepath: "reporter_test.go",
 				Retries:  2,
 				Flaky:    true,
 				Duration: 50,

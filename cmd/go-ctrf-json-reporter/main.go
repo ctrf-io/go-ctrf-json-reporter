@@ -36,6 +36,7 @@ type commandFlags struct {
 	oSVersion   string
 	buildName   string
 	buildNumber string
+	sourceRoot  string
 }
 
 // NOTE(fredbi)
@@ -69,9 +70,10 @@ func execute(cmd *commandContext) error {
 	effectiveVerbose := cmd.verbose && !cmd.quiet
 
 	parser := reporter.Parser{
-		Verbose:  effectiveVerbose,
-		Env:      env,
-		Identity: reporter.IdentityOptions{RunID: cmd.runID, ShardID: cmd.shardID},
+		Verbose:    effectiveVerbose,
+		Env:        env,
+		Identity:   reporter.IdentityOptions{RunID: cmd.runID, ShardID: cmd.shardID},
+		SourceRoot: cmd.sourceRoot,
 	}
 	report, err := parser.Parse(cmd.reader)
 	if err != nil {
@@ -131,6 +133,7 @@ func registerFlags(flags *commandFlags) {
 	flag.StringVar(&flags.oSVersion, "osVersion", "", "The version number of the operating system.")
 	flag.StringVar(&flags.buildName, "buildName", "", "The name of the build (e.g., feature branch name).")
 	flag.StringVar(&flags.buildNumber, "buildNumber", "", "The build number or identifier.")
+	flag.StringVar(&flags.sourceRoot, "sourceRoot", ".", "The directory searched for go.mod and _test.go files to set each test's filePath.")
 
 	// parsing errors result in os.Exit(1). Perhaps we should call the flagset version and capture the error instead.
 	flag.Parse()

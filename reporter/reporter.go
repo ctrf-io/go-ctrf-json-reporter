@@ -3,10 +3,6 @@ package reporter
 import (
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -141,44 +137,6 @@ func actionToTestResult(action string) ctrf.TestStatus {
 		return ctrf.TestSkipped
 	default:
 		return ctrf.TestOther
-	}
-}
-
-func generateTestMap() map[string][]string {
-	tests := map[string][]string{}
-
-	r := regexp.MustCompile(`Test.\w+`)
-	if err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
-		if !strings.HasSuffix(path, "_test.go") || err != nil {
-			return nil
-		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-
-		tests[path] = r.FindAllString(string(data), -1)
-
-		return nil
-	}); err != nil {
-		return tests
-	}
-
-	return tests
-}
-
-func enrichReportWithFilenames(report *ctrf.Report) {
-	tests := generateTestMap()
-
-	for i, testResult := range report.Results.Tests {
-		for file, names := range tests {
-			for _, name := range names {
-				if strings.Contains(testResult.Name, name) {
-					report.Results.Tests[i].Filepath = file
-				}
-			}
-		}
 	}
 }
 

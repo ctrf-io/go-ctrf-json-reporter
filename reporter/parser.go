@@ -26,6 +26,10 @@ type Parser struct {
 	// Identity sets the run, shard and test identifiers of the report.
 	Identity IdentityOptions
 
+	// SourceRoot is the directory searched for go.mod and _test.go files to set each test's filePath.
+	// Empty means the current directory. Paths in the report are relative to it, with forward slashes.
+	SourceRoot string
+
 	buildOutput []string
 }
 
@@ -58,7 +62,14 @@ func (p *Parser) Parse(r io.Reader) (*ctrf.Report, error) {
 		}
 	}
 
-	return state.finish(), nil
+	report := state.finish()
+	root := p.SourceRoot
+	if root == "" {
+		root = "."
+	}
+	newSourceIndex(root).enrich(report)
+
+	return report, nil
 }
 
 // BuildOutput returns the build and test output of the last call to [Parser.Parse], in stream order.
@@ -218,8 +229,6 @@ func (s *parseState) finish() *ctrf.Report {
 	if len(s.report.Results.Tests) == 0 {
 		s.report.Results.Summary.Stop = s.report.Results.Summary.Start
 	}
-
-	enrichReportWithFilenames(s.report)
 
 	return s.report
 }

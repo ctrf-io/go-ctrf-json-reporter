@@ -57,3 +57,15 @@ func TestParsersRunConcurrently(t *testing.T) {
 		require.Equal(t, 100, strings.Count(outputs[i], "\n"))
 	}
 }
+
+func TestParserSourceRoot(t *testing.T) {
+	const pkg = "github.com/ctrf-io/go-ctrf-json-reporter/examples/flaky"
+	stream := `{"Time":"2026-12-01T00:00:00Z","Action":"run","Package":"` + pkg + `","Test":"Test_Flaky_Pass"}
+{"Time":"2026-12-01T00:00:01Z","Action":"pass","Package":"` + pkg + `","Test":"Test_Flaky_Pass","Elapsed":1}
+`
+	parser := reporter.Parser{SourceRoot: ".."}
+	report, err := parser.Parse(strings.NewReader(stream))
+	require.NoError(t, err)
+	require.Len(t, report.Results.Tests, 1)
+	require.Equal(t, "examples/flaky/flaky_test.go", report.Results.Tests[0].Filepath)
+}
