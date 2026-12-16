@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -30,6 +29,9 @@ type Parser struct {
 	// Empty means the current directory. Paths in the report are relative to it, with forward slashes.
 	SourceRoot string
 
+	// Warnings receives one line per event whose time cannot be parsed. Nil discards them.
+	Warnings io.Writer
+
 	buildOutput []string
 }
 
@@ -44,6 +46,9 @@ func (p *Parser) Parse(r io.Reader) (*ctrf.Report, error) {
 	}
 
 	state := newParseState(p.Env, p.Identity, &p.buildOutput)
+	if p.Warnings != nil {
+		state.warnings = p.Warnings
+	}
 	decoder := json.NewDecoder(r)
 	for {
 		var event TestEvent
@@ -91,6 +96,7 @@ type parseState struct {
 	buildFailEvents   []TestEvent
 	buildFailed       bool
 	buildOutput       *[]string
+	warnings          io.Writer
 }
 
 func newParseState(env *ctrf.Environment, identity IdentityOptions, buildOutput *[]string) *parseState {
@@ -108,6 +114,7 @@ func newParseState(env *ctrf.Environment, identity IdentityOptions, buildOutput 
 		buildOutputEvents: make([]TestEvent, 0),
 		buildFailEvents:   make([]TestEvent, 0),
 		buildOutput:       buildOutput,
+		warnings:          io.Discard,
 	}
 	report.Results.Extra = state.extra
 
@@ -156,7 +163,7 @@ func (s *parseState) handleTestEvent(event TestEvent) error {
 	key := testKey{event.Package, event.Test}
 	eventTime, err := parseTimeString(event.Time)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error parsing test event start time '%s' : %v\n", event.Time, err)
+		fmt.Fprintf(s.warnings, "error parsing test event start time '%s' : %v\n", event.Time, err)
 	} else {
 		summary := s.report.Results.Summary
 		if eventTime < summary.Start {

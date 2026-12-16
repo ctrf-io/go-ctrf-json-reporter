@@ -75,14 +75,20 @@ func execute(cmd *commandContext) error {
 		Identity:   reporter.IdentityOptions{RunID: cmd.runID, ShardID: cmd.shardID},
 		SourceRoot: cmd.sourceRoot,
 	}
+	if !cmd.quiet {
+		parser.Warnings = os.Stderr
+	}
 	report, err := parser.Parse(cmd.reader)
 	if err != nil {
 		return fmt.Errorf("error parsing test results: %w", err)
 	}
 
-	err = reporter.WriteReportToFile(cmd.outputFile, report)
+	err = report.WriteFile(cmd.outputFile)
 	if err != nil {
 		return fmt.Errorf("error writing the report to file: %w", err)
+	}
+	if !cmd.quiet {
+		fmt.Fprintln(cmd.writer, "go-ctrf-json-reporter: successfully written ctrf json to", cmd.outputFile)
 	}
 
 	if !cmd.verbose && !cmd.quiet { // when verbose is enabled, output is already written during parsing

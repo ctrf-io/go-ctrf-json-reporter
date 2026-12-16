@@ -69,3 +69,18 @@ func TestParserSourceRoot(t *testing.T) {
 	require.Len(t, report.Results.Tests, 1)
 	require.Equal(t, "examples/flaky/flaky_test.go", report.Results.Tests[0].Filepath)
 }
+
+func TestParserWarnings(t *testing.T) {
+	const stream = `{"Time":"not a time","Action":"run","Package":"p","Test":"TestOne"}
+{"Time":"2026-12-01T00:00:01Z","Action":"pass","Package":"p","Test":"TestOne","Elapsed":1}
+`
+	var warnings strings.Builder
+	parser := reporter.Parser{Warnings: &warnings}
+	_, err := parser.Parse(strings.NewReader(stream))
+	require.NoError(t, err)
+	require.Contains(t, warnings.String(), "error parsing test event start time 'not a time'")
+
+	var silent reporter.Parser
+	_, err = silent.Parse(strings.NewReader(stream))
+	require.NoError(t, err) // nil Warnings discards
+}

@@ -1,8 +1,8 @@
 package reporter
 
 import (
-	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -44,10 +44,11 @@ func ParseTestResults(r io.Reader, verbose bool, env *ctrf.Environment) (*ctrf.R
 
 // ParseTestResultsWithOptions parses results with optional identity metadata.
 //
-// It runs a [Parser] and appends its output, on success, to the output returned by [GetBuildOutput].
+// It runs a [Parser] that writes warnings to stderr,
+// and appends its output, on success, to the output returned by [GetBuildOutput].
 // Use a [Parser] directly to convert several streams in one process.
 func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environment, options IdentityOptions) (*ctrf.Report, error) {
-	parser := Parser{Verbose: verbose, Env: env, Identity: options}
+	parser := Parser{Verbose: verbose, Env: env, Identity: options, Warnings: os.Stderr}
 	report, err := parser.Parse(r)
 	if err != nil {
 		return nil, err
@@ -162,13 +163,11 @@ func attemptMessage(output []timedOutput, startTime int64) string {
 	return message.String()
 }
 
+// WriteReportToFile writes report to filename as indented JSON, replacing any existing file.
+//
+// Deprecated: use [ctrf.Report.WriteFile], which does the same.
 func WriteReportToFile(filename string, report *ctrf.Report) error {
-	err := report.WriteFile(filename)
-	if err != nil {
-		return err
-	}
-	fmt.Println("go-ctrf-json-reporter: successfully written ctrf json to", filename)
-	return nil
+	return report.WriteFile(filename)
 }
 
 // GetBuildOutput returns the output of every successful [ParseTestResults] call since the process started.
