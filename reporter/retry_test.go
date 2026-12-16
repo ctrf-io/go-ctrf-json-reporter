@@ -107,3 +107,29 @@ func TestRetryFinalResult(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryMessageWithoutRunEvent(t *testing.T) {
+	// Without "run" events, each failure keeps only the output since the previous attempt completed.
+	var input bytes.Buffer
+	encoder := json.NewEncoder(&input)
+	base := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	for i, event := range []map[string]any{
+		{"Action": "output", "Output": "first\n"},
+		{"Action": "fail", "Elapsed": 0.01},
+		{"Action": "output", "Output": "second\n"},
+		{"Action": "fail", "Elapsed": 0.01},
+	} {
+		event["Time"] = base.Add(time.Duration(i) * time.Millisecond).Format(time.RFC3339Nano)
+		event["Package"] = "retry/package"
+		event["Test"] = "TestNoRun"
+		require.NoError(t, encoder.Encode(event))
+	}
+
+	report, err := reporter.ParseTestResultsWithOptions(&input, false, nil, reporter.IdentityOptions{})
+	require.NoError(t, err)
+	require.Len(t, report.Results.Tests, 1)
+	result := report.Results.Tests[0]
+	require.Equal(t, "second\n", result.Message)
+	require.Len(t, result.RetryAttempts, 1)
+	require.Equal(t, "first\n", result.RetryAttempts[0].Message)
+}

@@ -43,7 +43,6 @@ func ParseTestResults(r io.Reader, verbose bool, env *ctrf.Environment) (*ctrf.R
 //
 //nolint:cyclop,gocognit,gocyclo // Preserve the established parser flow; refactoring is outside this change.
 func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environment, options IdentityOptions) (*ctrf.Report, error) {
-	var testEvents []TestEvent
 	decoder := json.NewDecoder(r)
 
 	if err := validateIdentityOptions(options); err != nil {
@@ -55,6 +54,8 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 
 	testStartTimes := make(map[testKey]int64)
 	resultsByTest := make(map[testKey]*ctrf.TestResult)
+	pendingOutput := make(map[testKey][]timedOutput)
+	buildFailed := false
 	extraMap := make(map[string]any)
 	buildOutputEvents := make([]TestEvent, 0)
 	buildFailEvents := make([]TestEvent, 0)
@@ -68,16 +69,18 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 		} else if err != nil {
 			return nil, err
 		}
-		testEvents = append(testEvents, event)
 
 		if verbose {
 			if event.Action == ActionBuildOutput || event.Action == ActionOutput {
 				fmt.Print(event.Output)
 			}
 		}
-	}
 
-	for i, event := range testEvents {
+		// After a build failure, keep decoding (for verbose output and decoding errors) but record nothing.
+		if buildFailed {
+			continue
+		}
+
 		// If we see any test failures, mark an overall failure in the Extra fields
 		if event.Action == ActionFail {
 			extraMap["FailedBuild"] = true
@@ -97,7 +100,8 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 		if event.Action == ActionBuildFail {
 			buildFailEvents = append(buildFailEvents, event)
 			extraMap["buildFail"] = buildFailEvents
-			break
+			buildFailed = true
+			continue
 		}
 
 		if event.Action == ActionOutput {
@@ -128,6 +132,12 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 			}
 		}
 
+		// Keep the test's output until it completes: a failure reports it as its message.
+		if event.Action == ActionOutput {
+			key := testKey{event.Package, event.Test}
+			pendingOutput[key] = append(pendingOutput[key], timedOutput{at: eventTime, text: event.Output})
+		}
+
 		// From this point on, we only deal with pass, fail, and skip events, which indicate that the
 		// test has completed, and we can create/update a TestResult for it.
 		if event.Action == ActionPass || event.Action == ActionFail || event.Action == ActionSkip {
@@ -145,8 +155,9 @@ func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environmen
 			// per the CTRF spec, so if this is not a failure, we pass an empty string for the message.
 			message := ""
 			if event.Action == ActionFail {
-				message = getMessagesForTest(testEvents, i, event.Package, event.Test, startTime)
+				message = attemptMessage(pendingOutput[key], startTime)
 			}
+			delete(pendingOutput, key)
 
 			// Build the TestResult for this test event, and add it to the report.
 			newResult := &ctrf.TestResult{
@@ -303,30 +314,26 @@ func enrichReportWithFilenames(report *ctrf.Report) {
 	}
 }
 
-func getMessagesForTest(testEvents []TestEvent, index int, packageName, testName string, startTime int64) string {
-	var messages []string
-	for i := index; i >= 0; i-- {
-		if testEvents[i].Package == packageName && testEvents[i].Test == testName {
-			// If we are only getting the messages for a single test retry, then we only want the messages
-			// that occurred on or after the start time of that retry attempt. If startTime is 0, then we
-			// want all messages for the test regardless of time.
-			if startTime != 0 {
-				eventTime, err := parseTimeString(testEvents[i].Time)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "error parsing test event time '%s' : %v\n", testEvents[i].Time, err)
-				}
-				if eventTime < startTime {
-					continue
-				}
-			}
+// timedOutput is one line of a test's output, with its event time in milliseconds (0 if unparsable).
+type timedOutput struct {
+	at   int64
+	text string
+}
 
-			if testEvents[i].Action == ActionOutput {
-				messages = append(messages, testEvents[i].Output)
-			}
+// attemptMessage joins the output of the attempt that started at startTime.
+//
+// Output older than startTime belongs to an earlier attempt and is left out.
+// A startTime of 0 means the attempt has no known start: all output is kept.
+func attemptMessage(output []timedOutput, startTime int64) string {
+	var message strings.Builder
+	for _, line := range output {
+		if startTime != 0 && line.at < startTime {
+			continue
 		}
+		message.WriteString(line.text)
 	}
-	reverse(messages)
-	return strings.Join(messages, "")
+
+	return message.String()
 }
 
 func WriteReportToFile(filename string, report *ctrf.Report) error {
@@ -352,10 +359,4 @@ func parseTimeString(timeString string) (int64, error) {
 		return 0, err
 	}
 	return t.UnixNano() / int64(time.Millisecond), nil
-}
-
-func reverse(s []string) {
-	for i, j := 0, len(s)-1; i < j; i, j = i+1, j-1 {
-		s[i], s[j] = s[j], s[i]
-	}
 }
