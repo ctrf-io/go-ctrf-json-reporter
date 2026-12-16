@@ -68,9 +68,12 @@ func execute(cmd *commandContext) error {
 	env := ctrfEnvFromFlags(cmd)
 	effectiveVerbose := cmd.verbose && !cmd.quiet
 
-	report, err := reporter.ParseTestResultsWithOptions(cmd.reader, effectiveVerbose, env, reporter.IdentityOptions{
-		RunID: cmd.runID, ShardID: cmd.shardID,
-	})
+	parser := reporter.Parser{
+		Verbose:  effectiveVerbose,
+		Env:      env,
+		Identity: reporter.IdentityOptions{RunID: cmd.runID, ShardID: cmd.shardID},
+	}
+	report, err := parser.Parse(cmd.reader)
 	if err != nil {
 		return fmt.Errorf("error parsing test results: %w", err)
 	}
@@ -81,8 +84,7 @@ func execute(cmd *commandContext) error {
 	}
 
 	if !cmd.verbose && !cmd.quiet { // when verbose is enabled, output is already written during parsing
-		buildOutput := reporter.GetBuildOutput()
-		fmt.Fprint(cmd.writer, buildOutput)
+		fmt.Fprint(cmd.writer, parser.BuildOutput())
 	}
 
 	var buildFailed bool

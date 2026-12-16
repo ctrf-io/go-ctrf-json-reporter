@@ -1,7 +1,6 @@
 package reporter
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ctrf-io/go-ctrf-json-reporter/ctrf"
@@ -33,165 +33,33 @@ const (
 	ActionSkip        = "skip"
 )
 
-var buildOutput []string
+// legacyBuildOutput accumulates the output of every [ParseTestResults] call, for [GetBuildOutput].
+var legacyBuildOutput struct { //nolint:gochecknoglobals // backs the deprecated GetBuildOutput only
+	mu    sync.Mutex
+	lines []string
+}
 
+// ParseTestResults converts a "go test -json" stream into a CTRF report.
+//
+// It is equivalent to [ParseTestResultsWithOptions] with default identity.
 func ParseTestResults(r io.Reader, verbose bool, env *ctrf.Environment) (*ctrf.Report, error) {
 	return ParseTestResultsWithOptions(r, verbose, env, IdentityOptions{})
 }
 
 // ParseTestResultsWithOptions parses results with optional identity metadata.
 //
-//nolint:cyclop,gocognit,gocyclo // Preserve the established parser flow; refactoring is outside this change.
+// It runs a [Parser] and appends its output, on success, to the output returned by [GetBuildOutput].
+// Use a [Parser] directly to convert several streams in one process.
 func ParseTestResultsWithOptions(r io.Reader, verbose bool, env *ctrf.Environment, options IdentityOptions) (*ctrf.Report, error) {
-	decoder := json.NewDecoder(r)
-
-	if err := validateIdentityOptions(options); err != nil {
+	parser := Parser{Verbose: verbose, Env: env, Identity: options}
+	report, err := parser.Parse(r)
+	if err != nil {
 		return nil, err
 	}
-	report := ctrf.NewReport("gotest", env)
-	applyReportIdentity(report, options)
-	report.Results.Summary.Start = time.Now().UnixNano() / int64(time.Millisecond)
 
-	testStartTimes := make(map[testKey]int64)
-	resultsByTest := make(map[testKey]*ctrf.TestResult)
-	pendingOutput := make(map[testKey][]timedOutput)
-	buildFailed := false
-	extraMap := make(map[string]any)
-	buildOutputEvents := make([]TestEvent, 0)
-	buildFailEvents := make([]TestEvent, 0)
-
-	report.Results.Extra = extraMap
-
-	for {
-		var event TestEvent
-		if err := decoder.Decode(&event); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-
-		if verbose {
-			if event.Action == ActionBuildOutput || event.Action == ActionOutput {
-				fmt.Print(event.Output)
-			}
-		}
-
-		// After a build failure, keep decoding (for verbose output and decoding errors) but record nothing.
-		if buildFailed {
-			continue
-		}
-
-		// If we see any test failures, mark an overall failure in the Extra fields
-		if event.Action == ActionFail {
-			extraMap["FailedBuild"] = true
-		}
-
-		if event.Action == ActionBuildOutput {
-			// Capture the full events to the extras
-			buildOutputEvents = append(buildOutputEvents, event)
-			extraMap["buildOutput"] = buildOutputEvents
-
-			// Capture the actual build output as well
-			buildOutput = append(buildOutput, event.Output)
-			continue
-		}
-
-		// Mark if we see a build failure in the extras field
-		if event.Action == ActionBuildFail {
-			buildFailEvents = append(buildFailEvents, event)
-			extraMap["buildFail"] = buildFailEvents
-			buildFailed = true
-			continue
-		}
-
-		if event.Action == ActionOutput {
-			buildOutput = append(buildOutput, event.Output)
-		}
-
-		// From this point, we only care about events associated with an actual test
-		if event.Test == "" {
-			continue
-		}
-
-		// Parse timestamp data from the event
-		eventTime, err := parseTimeString(event.Time)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error parsing test event start time '%s' : %v\n", event.Time, err)
-		} else {
-			if eventTime < report.Results.Summary.Start {
-				report.Results.Summary.Start = eventTime
-			}
-			if eventTime > report.Results.Summary.Stop {
-				report.Results.Summary.Stop = eventTime
-			}
-
-			// If this is a "run" event, record the start time of the test. We'll look this up later when
-			// we process the "pass"/"fail"/"skip" event for the test to create the TestResult
-			if event.Action == ActionRun {
-				testStartTimes[testKey{event.Package, event.Test}] = eventTime
-			}
-		}
-
-		// Keep the test's output until it completes: a failure reports it as its message.
-		if event.Action == ActionOutput {
-			key := testKey{event.Package, event.Test}
-			pendingOutput[key] = append(pendingOutput[key], timedOutput{at: eventTime, text: event.Output})
-		}
-
-		// From this point on, we only deal with pass, fail, and skip events, which indicate that the
-		// test has completed, and we can create/update a TestResult for it.
-		if event.Action == ActionPass || event.Action == ActionFail || event.Action == ActionSkip {
-			// Look up the start time, and use this event's time as the endTime, to mark the start/stop times
-			// for the test result. Duration we get from the event.Elapsed field, which better takes into
-			// account parallel tests, setup/teardown time, etc...
-			key := testKey{event.Package, event.Test}
-			startTime, ok := testStartTimes[key]
-			if ok {
-				delete(testStartTimes, key)
-			}
-			stopTime := eventTime
-
-			// Determine the message for this test result. We only include messages on failures though,
-			// per the CTRF spec, so if this is not a failure, we pass an empty string for the message.
-			message := ""
-			if event.Action == ActionFail {
-				message = attemptMessage(pendingOutput[key], startTime)
-			}
-			delete(pendingOutput, key)
-
-			// Build the TestResult for this test event, and add it to the report.
-			newResult := &ctrf.TestResult{
-				Suite:    []string{event.Package},
-				Name:     event.Test,
-				Status:   actionToTestResult(event.Action),
-				Duration: secondsToMillis(event.Elapsed),
-				Message:  message,
-				Start:    startTime,
-				Stop:     stopTime,
-			}
-
-			if err := applyTestIdentity(newResult, event.Package, options); err != nil {
-				return nil, err
-			}
-
-			// Search through the existing results for a prior run. If this is a duplicate of an existing failure,
-			// then this is likely a retry of a potentially flaky test, so update the existing test result instead
-			// of creating a new one.
-			if existingResult := resultsByTest[key]; existingResult == nil {
-				addResult(report, newResult)
-				resultsByTest[key] = newResult
-			} else {
-				updateResult(report, existingResult, newResult)
-			}
-		}
-	}
-
-	// Keep empty reports writable without changing event timing for test results.
-	if len(report.Results.Tests) == 0 {
-		report.Results.Summary.Stop = report.Results.Summary.Start
-	}
-
-	enrichReportWithFilenames(report)
+	legacyBuildOutput.mu.Lock()
+	legacyBuildOutput.lines = append(legacyBuildOutput.lines, parser.BuildOutput())
+	legacyBuildOutput.mu.Unlock()
 
 	return report, nil
 }
@@ -345,8 +213,14 @@ func WriteReportToFile(filename string, report *ctrf.Report) error {
 	return nil
 }
 
+// GetBuildOutput returns the output of every successful [ParseTestResults] call since the process started.
+//
+// Deprecated: use [Parser.BuildOutput], which holds the output of one stream only.
 func GetBuildOutput() string {
-	return strings.Join(buildOutput, "")
+	legacyBuildOutput.mu.Lock()
+	defer legacyBuildOutput.mu.Unlock()
+
+	return strings.Join(legacyBuildOutput.lines, "")
 }
 
 func secondsToMillis(seconds float64) int64 {

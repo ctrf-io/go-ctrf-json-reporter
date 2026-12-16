@@ -92,9 +92,8 @@ func BenchmarkParseTestResults(b *testing.B) {
 			b.ResetTimer()
 
 			for i := 0; i < b.N; i++ {
-				buildOutput = nil // package global, grows across calls
-
-				if _, err := ParseTestResultsWithOptions(bytes.NewReader(input), false, nil, IdentityOptions{}); err != nil {
+				var parser Parser
+				if _, err := parser.Parse(bytes.NewReader(input)); err != nil {
 					b.Fatal(err)
 				}
 			}
