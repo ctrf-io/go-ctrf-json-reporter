@@ -1,7 +1,6 @@
 package ctrf
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,16 +66,15 @@ func (report *Report) ToJsonPretty() (string, error) {
 	return stringBuilder.String(), nil
 }
 
+// Write validates report and writes it to w as JSON, followed by a newline.
+//
+// With pretty set, nested values are indented by two spaces.
+// Write encodes the tests one at a time, so memory does not grow with the size of the encoded report.
 func (report *Report) Write(w io.Writer, pretty bool) error {
 	if errs := report.Validate(); len(errs) > 0 {
 		return fmt.Errorf("report is invalid: %v", errs)
 	}
-	encoder := json.NewEncoder(w)
-	if pretty {
-		encoder.SetIndent("", "  ")
-	}
-	err := encoder.Encode(report)
-	if err != nil {
+	if err := encodeStreaming(w, report, pretty); err != nil {
 		return fmt.Errorf("error writing ctrf json report: %v", err)
 	}
 	return nil

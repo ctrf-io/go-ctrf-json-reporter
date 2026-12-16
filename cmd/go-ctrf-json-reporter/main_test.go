@@ -194,3 +194,28 @@ func captureFixtureOutput(t *testing.T, run func()) string {
 	}
 	return string(b)
 }
+
+func TestExecuteQuiet(t *testing.T) {
+	const stream = `{"Time":"2026-12-01T00:00:00Z","Action":"run","Package":"p","Test":"TestOne"}
+{"Time":"2026-12-01T00:00:00Z","Action":"output","Package":"p","Test":"TestOne","Output":"=== RUN   TestOne\n"}
+{"Time":"2026-12-01T00:00:01Z","Action":"pass","Package":"p","Test":"TestOne","Elapsed":1}
+`
+	for _, quiet := range []bool{false, true} {
+		var stdout bytes.Buffer
+		ctx := freshContext(&stdout, bytes.NewBufferString(stream))
+		ctx.outputFile = filepath.Join(t.TempDir(), "report.json")
+		ctx.quiet = quiet
+
+		require.NoError(t, execute(ctx))
+		require.FileExists(t, ctx.outputFile)
+		if quiet {
+			require.Empty(t, stdout.String())
+
+			continue
+		}
+		require.Equal(t,
+			"go-ctrf-json-reporter: successfully written ctrf json to "+ctx.outputFile+"\n=== RUN   TestOne\n",
+			stdout.String(),
+		)
+	}
+}

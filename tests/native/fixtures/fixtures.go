@@ -156,6 +156,9 @@ func Unit() (s.Context, error) {
 		return c, err
 	}
 	defer os.Chdir(old)
+	if err = os.WriteFile("go.mod", []byte("module example.com/fixture\n\ngo 1.19\n"), 0600); err != nil {
+		return c, err
+	}
 	if err = os.WriteFile("fixture_test.go", fixtureSource, 0600); err != nil {
 		return c, err
 	}
