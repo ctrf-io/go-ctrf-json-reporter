@@ -12,14 +12,14 @@ import (
 	"github.com/ctrf-io/go-ctrf-json-reporter/reporter"
 )
 
-// commandContext holds the global context of the command.
-//
-// For now, this boils down to just CLI flags and default stdin/stdout.
+// commandContext holds the global context of the command: flags, arguments and standard streams.
 type commandContext struct {
 	commandFlags
 
-	reader io.Reader
-	writer io.Writer // makes it easier to test execute() independently
+	args      []string // input files or directories; none means stdin
+	reader    io.Reader
+	writer    io.Writer // makes it easier to test execute() independently
+	errWriter io.Writer
 }
 
 // commandFlags stores parsed command line flags.
@@ -37,6 +37,9 @@ type commandFlags struct {
 	buildName   string
 	buildNumber string
 	sourceRoot  string
+
+	match               string
+	rejectUnknownGroups bool
 }
 
 // NOTE(fredbi)
@@ -45,18 +48,21 @@ type commandFlags struct {
 //   - outputFile could be provided as an io.Writer: this makes the package easier to test
 //   - outputFile is currently required but could default to stdout
 //   - outputFile set to "-" would also mean stdout (common with unix-like tools)
-//
-// A similar approach could work for stdin, which is currently not an option, when CLI args (not flags)
-// could represent the input files (e.g. could be useful when used with xargs for example).
 
 func main() {
 	var ctx commandContext
 	ctx.reader = os.Stdin
 	ctx.writer = os.Stdout
+	ctx.errWriter = os.Stderr
 
 	registerFlags(&ctx.commandFlags)
+	ctx.args = flag.Args()
 
-	if err := execute(&ctx); err != nil {
+	run := execute
+	if len(ctx.args) > 0 {
+		run = executeInputs
+	}
+	if err := run(&ctx); err != nil {
 		if ctx.quiet {
 			os.Exit(1) // exit silently
 		}
@@ -95,30 +101,35 @@ func execute(cmd *commandContext) error {
 		fmt.Fprint(cmd.writer, parser.BuildOutput())
 	}
 
-	var buildFailed bool
-	if report.Results.Extra != nil {
-		extraMap, isMap := report.Results.Extra.(map[string]any)
-		if !isMap {
-			err = fmt.Errorf("expected a map, but got %T instead", report.Results.Extra)
-			return fmt.Errorf("error extracting report results: %w", err)
-		}
-		if _, ok := extraMap["buildFail"]; ok {
-			buildFailed = true
-		}
-		if _, ok := extraMap["FailedBuild"]; ok {
-			buildFailed = true
-		}
+	buildFailed, err := reportFailed(report)
+	if err != nil {
+		return err
 	}
-
-	if report.Results.Summary.Failed > 0 {
-		buildFailed = true
-	}
-
 	if buildFailed {
 		return errors.New("build failed")
 	}
 
 	return nil
+}
+
+// reportFailed reports whether report records a build failure or a failed test.
+func reportFailed(report *ctrf.Report) (bool, error) {
+	if report.Results.Summary.Failed > 0 {
+		return true, nil
+	}
+	if report.Results.Extra == nil {
+		return false, nil
+	}
+
+	extraMap, isMap := report.Results.Extra.(map[string]any)
+	if !isMap {
+		err := fmt.Errorf("expected a map, but got %T instead", report.Results.Extra)
+		return false, fmt.Errorf("error extracting report results: %w", err)
+	}
+	_, buildFail := extraMap["buildFail"]
+	_, failedBuild := extraMap["FailedBuild"]
+
+	return buildFail || failedBuild, nil
 }
 
 func registerFlags(flags *commandFlags) {
@@ -129,8 +140,13 @@ func registerFlags(flags *commandFlags) {
 	flag.BoolVar(&flags.quiet, "quiet", false, "Disable all log output")
 	flag.BoolVar(&flags.quiet, "q", false, "Disable all log output (shorthand)")
 
-	flag.StringVar(&flags.outputFile, "output", "ctrf-report.json", "The output file for the test results")
+	flag.StringVar(&flags.outputFile, "output", "ctrf-report.json",
+		"The output file for the test results. With input files, {group} and {input} placeholders name one file per input.")
 	flag.StringVar(&flags.outputFile, "o", "ctrf-report.json", "The output file for the test results (shorthand)")
+	flag.StringVar(&flags.match, "match", "",
+		"Regular expression matched against input file names. Named groups set report fields, e.g. (?P<osPlatform>[^.]+).")
+	flag.BoolVar(&flags.rejectUnknownGroups, "reject-unknown-groups", false,
+		"Fail when -match has a group that is not a report field, instead of adding it to environment.extra.")
 
 	flag.StringVar(&flags.appName, "appName", "", "The name of the application being tested.")
 	flag.StringVar(&flags.appVersion, "appVersion", "", "The version of the application being tested.")
