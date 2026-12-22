@@ -167,6 +167,24 @@ func TestPlanConversions(t *testing.T) {
 		require.Len(t, conversions, 1)
 	})
 
+	t.Run("walks a directory given as a symbolic link", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"real/a.json": passingStream("TestA")})
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink("real", link); err != nil {
+			t.Skipf("cannot create a symbolic link: %v", err) // may need privileges on Windows
+		}
+		all, err := newFileMatcher("", false)
+		require.NoError(t, err)
+		tmpl, err := newOutputTemplate(filepath.Join(dir, "out_{input}.json"), all)
+		require.NoError(t, err)
+
+		// the link and its target hold the same input
+		conversions, _, err := planConversions([]string{link, filepath.Join(dir, "real")}, all, tmpl)
+		require.NoError(t, err)
+		require.Len(t, conversions, 1)
+		require.Equal(t, "a.json", filepath.Base(conversions[0].input))
+	})
+
 	t.Run("selects only .json files in directories", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"linux.json": passingStream("TestA"), "linux.txt": passingStream("TestB")})
 		loose, err := newFileMatcher(`(?P<osPlatform>linux)`, false)

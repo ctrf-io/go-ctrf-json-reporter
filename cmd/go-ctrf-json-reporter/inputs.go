@@ -198,26 +198,7 @@ func planConversions(args []string, matcher *fileMatcher, output *outputTemplate
 
 			continue
 		}
-		// The callback records errors and returns nil, to walk the rest of the tree.
-		_ = filepath.WalkDir(arg, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				fail(path, err)
-
-				return nil
-			}
-			if !entry.Type().IsRegular() || filepath.Ext(path) != ".json" {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil {
-				fail(path, err)
-
-				return nil
-			}
-			add(path, info, false)
-
-			return nil
-		})
+		walkJSON(arg, func(path string, info fs.FileInfo) { add(path, info, false) }, fail)
 	}
 
 	if len(conversions) == 0 {
@@ -228,6 +209,39 @@ func planConversions(args []string, matcher *fileMatcher, output *outputTemplate
 	}
 
 	return conversions, skipped, nil
+}
+
+// walkJSON calls add for each .json file under dir, in lexical order, and fail for each path it cannot read.
+//
+// It follows dir when it is a symbolic link, and skips the links found below.
+func walkJSON(dir string, add func(string, fs.FileInfo), fail func(string, error)) {
+	root, err := filepath.EvalSymlinks(dir) // WalkDir does not follow its root
+	if err != nil {
+		fail(dir, err)
+
+		return
+	}
+
+	// The callback records errors and returns nil, to walk the rest of the tree.
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			fail(path, err)
+
+			return nil
+		}
+		if !entry.Type().IsRegular() || filepath.Ext(path) != ".json" {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			fail(path, err)
+
+			return nil
+		}
+		add(path, info)
+
+		return nil
+	})
 }
 
 // planOutputs sets the output path of every conversion whose input was found.
