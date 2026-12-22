@@ -39,6 +39,16 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// chdir changes the working directory until the end of the test. t.Chdir needs go1.24.
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+
+	previous, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { require.NoError(t, os.Chdir(previous)) })
+}
+
 func TestFileMatcher(t *testing.T) {
 	matcher, err := newFileMatcher(cellPattern+`|(?P<goVersion>go\d+)`, false)
 	require.NoError(t, err)
@@ -126,6 +136,55 @@ func TestPlanConversions(t *testing.T) {
 		require.ErrorContains(t, err, "is also an input")
 	})
 
+	t.Run("rejects an output that is an input under another path", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"in/a.json": passingStream("TestA")})
+		all, err := newFileMatcher("", false)
+		require.NoError(t, err)
+		chdir(t, dir)
+
+		outputs := []string{filepath.Join(dir, "in", "{input}.json")}
+		if err := os.Symlink("in", "link"); err == nil { // may need privileges on Windows
+			outputs = append(outputs, filepath.Join("link", "{input}.json"))
+		}
+		for _, output := range outputs {
+			tmpl, err := newOutputTemplate(output, all)
+			require.NoError(t, err)
+			_, _, err = planConversions([]string{filepath.Join("in", "a.json")}, all, tmpl)
+			require.ErrorContains(t, err, "is also an input")
+		}
+	})
+
+	t.Run("converts once an input given by relative and absolute paths", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.json": passingStream("TestA")})
+		all, err := newFileMatcher("", false)
+		require.NoError(t, err)
+		chdir(t, dir)
+
+		tmpl, err := newOutputTemplate("out_{input}.json", all)
+		require.NoError(t, err)
+		conversions, _, err := planConversions([]string{"a.json", filepath.Join(dir, "a.json")}, all, tmpl)
+		require.NoError(t, err)
+		require.Len(t, conversions, 1)
+	})
+
+	t.Run("selects only .json files in directories", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"linux.json": passingStream("TestA"), "linux.txt": passingStream("TestB")})
+		loose, err := newFileMatcher(`(?P<osPlatform>linux)`, false)
+		require.NoError(t, err)
+		tmpl, err := newOutputTemplate(filepath.Join(dir, "out_{input}.json"), loose)
+		require.NoError(t, err)
+
+		conversions, _, err := planConversions([]string{dir}, loose, tmpl)
+		require.NoError(t, err)
+		require.Len(t, conversions, 1)
+		require.Equal(t, filepath.Join(dir, "linux.json"), conversions[0].input)
+
+		// -match alone selects a file named by an argument
+		conversions, _, err = planConversions([]string{filepath.Join(dir, "linux.txt")}, loose, tmpl)
+		require.NoError(t, err)
+		require.Len(t, conversions, 1)
+	})
+
 	t.Run("fails when nothing matches", func(t *testing.T) {
 		other, err := newFileMatcher(`^nothing$`, false)
 		require.NoError(t, err)
@@ -191,6 +250,19 @@ func TestExecuteInputs(t *testing.T) {
 	require.Equal(t, "windows-latest", report.Results.Environment.OSPlatform)
 	require.Equal(t, "stable", report.Results.Environment.OSRelease)
 	require.Equal(t, "windows-latest-stable", report.Results.Environment.ShardID)
+
+	t.Run("a missing input does not stop the others", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.json": passingStream("TestA")})
+		var stdout, stderr bytes.Buffer
+		cmd := freshContext(&stdout, nil)
+		cmd.errWriter = &stderr
+		cmd.args = []string{filepath.Join(dir, "missing.json"), filepath.Join(dir, "a.json")}
+		cmd.outputFile = filepath.Join(dir, "out_{input}.json")
+
+		require.EqualError(t, executeInputs(cmd), "1 of 2 inputs could not be converted")
+		require.Contains(t, stderr.String(), "missing.json")
+		require.FileExists(t, filepath.Join(dir, "out_a.json"))
+	})
 
 	t.Run("quiet prints nothing", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 
@@ -127,84 +126,123 @@ func (t *outputTemplate) render(input string, values map[string]string) string {
 	})
 }
 
-// conversion is one input file and the report it produces.
+// conversion is one input file and the outcome of its conversion.
+//
+// It holds the summary instead of the report, so that a report can be freed as soon as it is written.
 type conversion struct {
 	input  string
 	output string
 	values map[string]string
+	info   fs.FileInfo // nil when the input could not be found
 
-	report *ctrf.Report
-	err    error
+	summary ctrf.Summary
+	failed  bool  // the report has a failed test or a failed build
+	err     error // the input could not be found, or could not be converted
 }
 
 // planConversions expands args into conversions, and reports the files skipped because -match rejected them.
 //
-// A directory is walked in lexical order. Every output path is resolved here, before any input is read:
-// two inputs with the same output, or an output that is also an input, are errors.
+// A directory is walked in lexical order, for .json files only. A path that cannot be read becomes a conversion
+// with err set, so that the other inputs are still converted.
+//
+// Every output path is resolved here, before any input is read: two inputs with the same output, or an output that is
+// also an input, are errors.
 func planConversions(args []string, matcher *fileMatcher, output *outputTemplate) ([]*conversion, []string, error) {
 	var conversions []*conversion
 	var skipped []string
 	seen := make(map[string]bool)
 
-	add := func(path string, explicit bool) {
-		clean := filepath.Clean(path)
-		if seen[clean] {
+	// first returns true the first time it is called with a path, relative or absolute.
+	first := func(path string) bool {
+		key := path
+		if abs, err := filepath.Abs(path); err == nil {
+			key = abs
+		}
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+
+		return true
+	}
+	fail := func(path string, err error) {
+		if first(path) {
+			conversions = append(conversions, &conversion{input: path, err: err})
+		}
+	}
+	add := func(path string, info fs.FileInfo, explicit bool) {
+		if !first(path) {
 			return
 		}
-		values, ok := matcher.match(clean)
+		values, ok := matcher.match(path)
 		if !ok {
 			if explicit {
-				skipped = append(skipped, clean)
+				skipped = append(skipped, path)
 			}
 
 			return
 		}
-		seen[clean] = true
-		conversions = append(conversions, &conversion{input: clean, values: values})
+		conversions = append(conversions, &conversion{input: path, info: info, values: values})
 	}
 
 	for _, arg := range args {
+		arg = filepath.Clean(arg)
 		info, err := os.Stat(arg)
 		if err != nil {
-			return nil, nil, err
-		}
-		if !info.IsDir() {
-			add(arg, true)
+			fail(arg, err)
 
 			continue
 		}
-		var files []string
-		err = filepath.WalkDir(arg, func(path string, entry fs.DirEntry, err error) error {
+		if !info.IsDir() {
+			add(arg, info, true)
+
+			continue
+		}
+		// The callback records errors and returns nil, to walk the rest of the tree.
+		_ = filepath.WalkDir(arg, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
-				return err
+				fail(path, err)
+
+				return nil
 			}
-			if entry.Type().IsRegular() {
-				files = append(files, path)
+			if !entry.Type().IsRegular() || filepath.Ext(path) != ".json" {
+				return nil
 			}
+			info, err := entry.Info()
+			if err != nil {
+				fail(path, err)
+
+				return nil
+			}
+			add(path, info, false)
 
 			return nil
 		})
-		if err != nil {
-			return nil, nil, err
-		}
-		sort.Strings(files)
-		for _, file := range files {
-			add(file, false)
-		}
 	}
 
 	if len(conversions) == 0 {
 		return nil, skipped, errors.New("no input file matches")
 	}
+	if err := planOutputs(conversions, output); err != nil {
+		return nil, nil, err
+	}
 
+	return conversions, skipped, nil
+}
+
+// planOutputs sets the output path of every conversion whose input was found.
+func planOutputs(conversions []*conversion, output *outputTemplate) error {
 	outputs := make(map[string]string)
 	for _, c := range conversions {
+		if c.err != nil {
+			continue
+		}
 		c.output = filepath.Clean(output.render(c.input, c.values))
-		if seen[c.output] {
-			return nil, nil, fmt.Errorf("output %s is also an input", c.output)
+		if input, ok := inputAt(c.output, conversions); ok {
+			return fmt.Errorf("output %s is also an input: it would overwrite %s", c.output, input)
 		}
 		if other, dup := outputs[c.output]; dup {
-			return nil, nil, fmt.Errorf(
+			return fmt.Errorf(
 				"inputs %s and %s both write %s: merging reports is not supported, add a placeholder to -output",
 				other, c.input, c.output,
 			)
@@ -212,7 +250,24 @@ func planConversions(args []string, matcher *fileMatcher, output *outputTemplate
 		outputs[c.output] = c.input
 	}
 
-	return conversions, skipped, nil
+	return nil
+}
+
+// inputAt returns the input stored in the same file as path, if any.
+//
+// It compares files instead of paths, to see through symbolic links and case-insensitive file systems.
+func inputAt(path string, conversions []*conversion) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", false // nothing to overwrite
+	}
+	for _, c := range conversions {
+		if c.info != nil && os.SameFile(info, c.info) {
+			return c.input, true
+		}
+	}
+
+	return "", false
 }
 
 // executeInputs converts the input files named by the command arguments, each to its own report.
@@ -254,17 +309,12 @@ func executeInputs(cmd *commandContext) error {
 
 			continue
 		}
-		failed, err := reportFailed(c.report)
-		if err != nil {
-			return err
-		}
-		if failed {
+		if c.failed {
 			failedReports++
 		}
 		if !cmd.quiet {
-			summary := c.report.Results.Summary
 			fmt.Fprintf(cmd.writer, "go-ctrf-json-reporter: %s -> %s: %d tests, %d passed, %d failed, %d skipped\n",
-				c.input, c.output, summary.Tests, summary.Passed, summary.Failed, summary.Skipped)
+				c.input, c.output, c.summary.Tests, c.summary.Passed, c.summary.Failed, c.summary.Skipped)
 		}
 	}
 
@@ -278,7 +328,7 @@ func executeInputs(cmd *commandContext) error {
 	}
 }
 
-// convertAll runs the conversions on at most workers goroutines, and stores each result in its conversion.
+// convertAll runs the conversions on at most workers goroutines, except those whose input was not found.
 func convertAll(cmd *commandContext, conversions []*conversion, workers int, matcher *fileMatcher) {
 	jobs := make(chan *conversion)
 	var wg sync.WaitGroup
@@ -287,21 +337,24 @@ func convertAll(cmd *commandContext, conversions []*conversion, workers int, mat
 		go func() {
 			defer wg.Done()
 			for c := range jobs {
-				c.report, c.err = convert(cmd, c, matcher)
+				c.err = convert(cmd, c, matcher)
 			}
 		}()
 	}
 	for _, c := range conversions {
-		jobs <- c
+		if c.err == nil {
+			jobs <- c
+		}
 	}
 	close(jobs)
 	wg.Wait()
 }
 
-func convert(cmd *commandContext, c *conversion, matcher *fileMatcher) (*ctrf.Report, error) {
+// convert writes the report of c.input to c.output, and stores its summary in c.
+func convert(cmd *commandContext, c *conversion, matcher *fileMatcher) error {
 	file, err := os.Open(c.input)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer file.Close()
 
@@ -316,13 +369,16 @@ func convert(cmd *commandContext, c *conversion, matcher *fileMatcher) (*ctrf.Re
 	}
 	report, err := parser.Parse(file)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing test results: %w", err)
+		return fmt.Errorf("error parsing test results: %w", err)
 	}
 	if err := report.WriteFile(c.output); err != nil {
-		return nil, fmt.Errorf("error writing the report to file: %w", err)
+		return fmt.Errorf("error writing the report to file: %w", err)
 	}
 
-	return report, nil
+	c.summary = *report.Results.Summary
+	c.failed, err = reportFailed(report)
+
+	return err
 }
 
 // environmentFor applies the group values over the environment set by flags.
