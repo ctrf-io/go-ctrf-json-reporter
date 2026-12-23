@@ -298,3 +298,100 @@ func TestExecuteInputs(t *testing.T) {
 		require.NoError(t, executeInputs(cmd))
 	})
 }
+
+func TestAliasedOutputs(t *testing.T) {
+	symlink := func(t *testing.T, target, link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("cannot create a symbolic link: %v", err) // may need privileges on Windows
+		}
+	}
+	const linux, windows = "linux", "windows"
+
+	for _, test := range []struct {
+		name    string
+		output  string
+		setup   func(t *testing.T)
+		aliased bool
+	}{
+		{
+			name:   "linked directories, new file",
+			output: "out/{input}/report.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				require.NoError(t, os.Mkdir("out/shared", 0o755))
+				symlink(t, "shared", "out/"+linux)
+				symlink(t, "shared", "out/"+windows)
+			},
+			aliased: true,
+		},
+		{
+			name:   "hard-linked files",
+			output: "out/{input}.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				require.NoError(t, os.WriteFile("out/linux.json", nil, 0o600))
+				if err := os.Link("out/linux.json", "out/windows.json"); err != nil {
+					t.Skipf("cannot create a hard link: %v", err)
+				}
+			},
+			aliased: true,
+		},
+		{
+			name:   "links to one missing file",
+			output: "out/{input}.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				symlink(t, "shared.json", "out/linux.json")
+				symlink(t, "../out/shared.json", "out/windows.json")
+			},
+			aliased: true,
+		},
+		{
+			name:   "link to the other output",
+			output: "out/{input}.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				symlink(t, "windows.json", "out/linux.json")
+			},
+			aliased: true,
+		},
+		{
+			name:   "separate directories, new files",
+			output: "out/{input}/report.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				require.NoError(t, os.Mkdir("out/"+linux, 0o755))
+				require.NoError(t, os.Mkdir("out/"+windows, 0o755))
+			},
+		},
+		{
+			name:   "one existing file, one new file",
+			output: "out/{input}.json",
+			setup: func(t *testing.T) {
+				t.Helper()
+				require.NoError(t, os.WriteFile("out/linux.json", nil, 0o600))
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			chdir(t, writeFiles(t, map[string]string{
+				"in/linux.json":   passingStream("TestA"),
+				"in/windows.json": passingStream("TestB"),
+			}))
+			require.NoError(t, os.Mkdir("out", 0o755))
+			test.setup(t)
+
+			cmd := freshContext(new(bytes.Buffer), nil)
+			cmd.args = []string{"in"}
+			cmd.outputFile = test.output
+			err := executeInputs(cmd)
+			if !test.aliased {
+				require.NoError(t, err)
+
+				return
+			}
+			require.ErrorContains(t, err, "both write the same file")
+		})
+	}
+}
