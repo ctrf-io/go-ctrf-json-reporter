@@ -148,8 +148,9 @@ func freshContext(writer io.Writer, reader io.Reader) *commandContext {
 	}
 
 	return &commandContext{
-		writer: writer,
-		reader: reader,
+		writer:    writer,
+		reader:    reader,
+		errWriter: new(bytes.Buffer),
 	}
 }
 

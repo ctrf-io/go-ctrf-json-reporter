@@ -103,6 +103,57 @@ go test -json ./... | go-ctrf-json-reporter \
 -buildNumber "100"
 ```
 
+`-sourceRoot` sets the directory searched for `go.mod` and `_test.go` files to fill each test's `filePath`.
+It defaults to the current directory. Paths are relative to it and use forward slashes on every platform.
+
+`-quiet` prints nothing. The exit code is 1 when a test failed or the build failed.
+
+## Converting several reports at once
+
+Pass input files or directories as arguments to convert each one to its own CTRF report.
+Directories are walked for `.json` files.
+
+`-match` is a regular expression matched against each input file name.
+Its named groups set report fields, so a test matrix can encode its dimensions in the file names:
+
+| Group name | Sets |
+| --- | --- |
+| `appName`, `appVersion`, `osPlatform`, `osRelease`, `osVersion`, `buildName`, `buildNumber` | the `environment` field of the same name |
+| `runId`, `shardId` | the report's `runId` and `environment.shardId` |
+| any other name | `environment.extra.<name>`, or an error with `-reject-unknown-groups` |
+
+A group overrides the flag of the same name.
+With `-match`, `shardId` defaults to the values of the groups joined by `-`, unless `-shardId` is set.
+Files that do not match are skipped.
+
+With arguments, `-output` is a template: `{name}` is replaced by the value of a group, and `{input}` by the input file
+name without `.json`.
+
+> [!NOTE]
+> Merging is not supported: every input must produce a different output file.
+> When two inputs have the same output, directly or through links, the command fails before it writes any report.
+>
+> To merge the reports afterwards, use `merge` from [ctrf-cli](https://github.com/ctrf-io/ctrf-cli).
+> A CTRF report has a single `environment`, and `ctrf-cli` keeps the first report's: values that differ between reports,
+> such as `osRelease`, are lost.
+
+For example, a CI job that downloads `unit.report.<os>-<go>.json` artifacts from a test matrix:
+
+``` bash
+go-ctrf-json-reporter \
+  -appName "my/app" -appVersion "${SHA}" -buildNumber "${RUN_ID}" -runId "${RUN_ID}" \
+  -match '^unit\.report\.(?P<osPlatform>.+)-(?P<osRelease>[^-]+)\.json$' \
+  -output 'reports/ctrf_report_{osPlatform}_{osRelease}.json' \
+  reports/*/*.json
+```
+
+`reports/unit.report.windows-latest-1.24/unit.report.windows-latest-1.24.json` becomes
+`reports/ctrf_report_windows-latest_1.24.json`, with `osPlatform` set to `windows-latest`, `osRelease` to `1.24`
+and `shardId` to `windows-latest-1.24`.
+
+The files are converted concurrently. Without `-quiet`, the command prints one line per input with its test counts.
+When an input cannot be converted, the others are still converted and the exit code is 1.
+
 ## Integration with gotestsum
 
 go-ctrf-json-reporter can be used in conjunction with gotestsum
